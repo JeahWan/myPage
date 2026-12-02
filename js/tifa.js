@@ -513,8 +513,20 @@
       }
     }
 
+    // iOS mutes Web Audio while the Ring/Silent switch is on unless the page
+    // declares a "playback" audio session (Safari 16.4+; iOS 16.4+).
+    function setAudioSession(active) {
+      if (!navigator.audioSession) return;
+      try {
+        navigator.audioSession.type = active ? "playback" : "ambient";
+      } catch (e) {
+        /* older Safari — ignore */
+      }
+    }
+
     function play() {
       if (!ctx) init();
+      setAudioSession(true);
       if (ctx.state === "suspended") {
         ctx.resume().catch(function () {});
       }
@@ -538,13 +550,24 @@
       window.clearTimeout(suspendTimer);
       suspendTimer = window.setTimeout(function () {
         if (!playing && ctx && ctx.state === "running") ctx.suspend().catch(function () {});
+        if (!playing) setAudioSession(false);
       }, 2400);
     }
 
     function disarm() {
       if (!armed) return;
       armed = false;
-      document.removeEventListener("pointerdown", onFirstGesture, true);
+      document.removeEventListener("pointerup", onFirstGesture, true);
+      document.removeEventListener("touchend", onFirstGesture, true);
+      document.removeEventListener("keydown", onFirstGesture, true);
+    }
+
+    function arm() {
+      if (armed) return;
+      armed = true;
+      document.addEventListener("pointerup", onFirstGesture, true);
+      document.addEventListener("touchend", onFirstGesture, true);
+      document.addEventListener("keydown", onFirstGesture, true);
     }
 
     function onFirstGesture(event) {
@@ -565,18 +588,15 @@
       }
     });
 
-    // If the visitor turned music on during an earlier visit, resume it on
-    // the first interaction with the page (browsers block unprompted audio).
+    // Safari never allows unprompted audio. Start on the first real
+    // interaction instead, unless the visitor explicitly turned it off.
     var preference = null;
     try {
       preference = window.localStorage.getItem("jeah:bgm");
     } catch (e) {
       /* ignore */
     }
-    if (preference === "on") {
-      armed = true;
-      document.addEventListener("pointerdown", onFirstGesture, true);
-    }
+    if (preference !== "off") arm();
 
     // Don't let a throttled background tab starve the scheduler.
     var resumeAfterHidden = false;
@@ -588,6 +608,15 @@
         resumeAfterHidden = false;
         play();
       }
+    });
+
+    // WebKit can lose the playback audio session after its GPU process
+    // restarts. Re-assert it (cycle ambient -> playback) on pageshow,
+    // including restores from the back/forward cache.
+    window.addEventListener("pageshow", function () {
+      if (!playing) return;
+      setAudioSession(false);
+      setAudioSession(true);
     });
 
     updateUi();
